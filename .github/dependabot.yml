@@ -3,10 +3,20 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "daily"
+      interval: "weekly"
     labels:
       - "semver/none"
     groups:
       swiftlang-github-workflows:
         patterns:
           - "swiftlang/github-workflows*"
+  - package-ecosystem: "swift"
+    directories:
+      - "/Benchmarks"
+      - "/Benchmarks/NoTraits"
+      - "/Benchmarks/MaxLogLevelWarning"
+      - "/Benchmarks/MaxLogLevelNone"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "semver/none"

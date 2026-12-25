@@ -11,4 +11,4 @@ on:
 jobs:
   semver-label-check:
     name: Semantic version label check
-    uses: swiftlang/github-workflows/.github/workflows/pull_request_label.yml@0.0.19
+    uses: swiftlang/github-workflows/.github/workflows/pull_request_label.yml@e8b910942e79fb2c0654a87804d8f16e2304285c  # 0.0.19
