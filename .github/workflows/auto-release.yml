@@ -3,10 +3,137 @@ name: Auto Release
 on:
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: read
+permissions: {}
 
 jobs:
   auto-release:
-    uses: apple/swift-temporal-sdk/.github/workflows/auto-release.yml@main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # Inlined release script (replaces the upstream reusable workflow
+          # that fetched and piped a mutable main-branch script into bash).
+          LATEST_TAG=$(gh release view --json tagName --jq '.tagName')
+          if [ -z "$LATEST_TAG" ]; then
+            echo "Error: No previous releases found. Cannot determine version."
+            exit 1
+          fi
+
+          echo "Latest release: $LATEST_TAG"
+          LATEST_TAG_DATE=$(gh release view "$LATEST_TAG" --json publishedAt --jq '.publishedAt') || {
+            echo "Error: Failed to get release date for tag '$LATEST_TAG'"
+            exit 1
+          }
+
+          if [[ $LATEST_TAG =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PATCH="${BASH_REMATCH[3]}"
+          else
+            echo "Error: Latest tag '$LATEST_TAG' does not match semver format (vX.Y.Z or X.Y.Z)."
+            exit 1
+          fi
+
+          echo "Current version: $MAJOR.$MINOR.$PATCH"
+
+          PRS=$(gh pr list --state merged --base main --json number,mergedAt \
+            | jq -r --arg since "$LATEST_TAG_DATE" '.[] | select(.mergedAt > $since) | .number') || {
+            echo "Error: Failed to fetch merged PRs"
+            exit 1
+          }
+
+          if [ -z "$PRS" ]; then
+            echo "No PRs found since last release. Skipping release."
+            exit 0
+          fi
+
+          echo "Analyzing PRs since $LATEST_TAG_DATE"
+          echo "PRs: $PRS"
+
+          BUMP_TYPE="none"
+          RELEASE_NEEDED=false
+
+          for PR in $PRS; do
+            LABELS=$(gh pr view "$PR" --json labels --jq '.labels[].name') || {
+              echo "Error: Failed to fetch labels for PR #$PR"
+              exit 1
+            }
+            echo "PR #$PR labels: $LABELS"
+
+            if printf '%s\n' "$LABELS" | grep -qF "⚠️ semver/major"; then
+              echo "Error: ⚠️ semver/major found in PR #$PR. Major releases must be created manually."
+              exit 1
+            elif printf '%s\n' "$LABELS" | grep -qF "🆕 semver/minor"; then
+              echo "  -> PR #$PR: 🆕 semver/minor found"
+              BUMP_TYPE="minor"
+              RELEASE_NEEDED=true
+            elif printf '%s\n' "$LABELS" | grep -qF "🔨 semver/patch"; then
+              echo "  -> PR #$PR: 🔨 semver/patch found"
+              if [ "$BUMP_TYPE" = "none" ]; then
+                BUMP_TYPE="patch"
+                RELEASE_NEEDED=true
+              fi
+            elif printf '%s\n' "$LABELS" | grep -qF "semver/none"; then
+              echo "  -> PR #$PR: semver/none found"
+            else
+              echo "  -> PR #$PR: Warning: No semver label found. Skipping this PR."
+            fi
+          done
+
+          if [ "$RELEASE_NEEDED" = false ]; then
+            echo "No PRs found requiring a release. Skipping release."
+            exit 0
+          fi
+
+          case $BUMP_TYPE in
+            minor)
+              MINOR=$((MINOR + 1))
+              PATCH=0
+              ;;
+            patch)
+              PATCH=$((PATCH + 1))
+              ;;
+            *)
+              echo "No version bump needed"
+              exit 0
+              ;;
+          esac
+
+          NEW_VERSION="$MAJOR.$MINOR.$PATCH"
+          NEW_TAG="$NEW_VERSION"
+          TARGET_SHA=$(git rev-parse HEAD)
+
+          echo "Creating new release $NEW_TAG ($BUMP_TYPE)"
+
+          RELEASE_NOTES=$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$NEW_TAG" \
+            -f target_commitish="$TARGET_SHA" \
+            -f previous_tag_name="$LATEST_TAG" \
+            --jq '.body') || {
+            echo "Error: Failed to generate release notes"
+            exit 1
+          }
+
+          gh release create "$NEW_TAG" \
+            --title "$NEW_TAG" \
+            --notes "$RELEASE_NOTES" \
+            --target "$TARGET_SHA" || {
+            echo "Error: Failed to create release $NEW_TAG"
+            exit 1
+          }
+
+          echo "Release $NEW_TAG created successfully!"
